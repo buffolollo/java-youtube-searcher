@@ -88,12 +88,17 @@ public class Tools {
 
     protected static long getVideoViews(JsonObject jsonObject) {
         try {
-            String views = jsonObject.getAsJsonObject("viewCountText")
+            String viewsString = jsonObject.getAsJsonObject("viewCountText")
                     .get("simpleText").getAsString().split(" ")[0]
                     .replace(".", "").replace(",", "").trim();
-            return Long.parseLong(views);
+
+            if (viewsString.matches("\\d+")) {
+                return Long.parseLong(viewsString);
+            }
+
+            return 0L;
         } catch (Exception e) {
-            return 0L; // Consider logging the exception
+            return 0L;
         }
     }
 

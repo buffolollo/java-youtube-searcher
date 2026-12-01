@@ -4,201 +4,180 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import org.jsoup.Connection;
-import org.jsoup.Jsoup;
-import org.jsoup.Connection.Method;
 import java.io.IOException;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.ArrayList;
 
 public class YouTubeSearcher {
-   private int maxResults;
-   private Connection session = Jsoup.newSession();
+    private int maxResults = 10;
+    private final HttpClient client = HttpClient.newHttpClient();
 
-   public YouTubeSearcher() {
-      this(20); // Default to 20
-   }
+    public YouTubeSearcher(int maxResults) {
+        this.maxResults = Math.max(1, maxResults);
+    }
 
-   public YouTubeSearcher(int maxResults) {
-      this.maxResults = Math.max(1, maxResults);
+    public ArrayList<VideoDetails> searchByVideoName(String videoName) {
+        String innerTubeKey = "";
+        String apiUrl = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false" + innerTubeKey;
 
-      // Perform necessary requests to establish session
-      try {
-         session.newRequest("https://www.youtube.com")
-               .userAgent(
-                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.130 Safari/537.36")
-               .method(Method.GET).followRedirects(true).execute();
-      } catch (IOException e) {
-         e.printStackTrace();
-      }
-   }
+        // Il payload JSON minimo richiesto da YouTube per le chiamate API interne
+        String jsonPayload = """
+                {
+                    "context": {
+                        "client": {
+                            "hl": "it",
+                            "gl": "IT",
+                            "clientName": "WEB",
+                            "clientVersion": "2.20260922.06.00"
+                        }
+                    },
+                    "query": "%s"
+                }
+                """.formatted(videoName);
 
-   public ArrayList<VideoDetails> searchByVideoName(String videoName) {
-      ArrayList<VideoDetails> results = new ArrayList<>();
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(apiUrl))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonPayload))
+                .build();
 
-      try {
-         Connection.Response response = session.newRequest("https://www.youtube.com/results")
-               .userAgent(
-                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.130 Safari/537.36")
-               .data("search_query", URLEncoder.encode(videoName, StandardCharsets.UTF_8.toString()))
-               .method(Method.GET)
-               .timeout(10000) // 10 seconds
-               .maxBodySize(0) // No limit
-               .execute();
-
-         return parseResults(response.body(), results);
-      } catch (IOException e) {
-         return results;
-      }
-   }
-
-   private ArrayList<VideoDetails> parseResults(String resBody, ArrayList<VideoDetails> results) {
-      int startIndex = resBody.indexOf("var ytInitialData");
-      if (startIndex == -1) {
-         return results;
-      }
-
-      resBody = resBody.substring(resBody.indexOf('{', startIndex));
-      int endIndex = resBody.indexOf("</script>") - 1;
-      resBody = resBody.substring(0, endIndex);
-
-      JsonObject jsonObject = JsonParser.parseString(resBody).getAsJsonObject()
-            .getAsJsonObject("contents")
-            .getAsJsonObject("twoColumnSearchResultsRenderer")
-            .getAsJsonObject("primaryContents")
-            .getAsJsonObject("sectionListRenderer");
-
-      JsonArray contents = jsonObject.getAsJsonArray("contents");
-
-      for (JsonElement element : contents) {
-         JsonObject itemSection = element.getAsJsonObject().getAsJsonObject("itemSectionRenderer");
-         if (itemSection != null && itemSection.has("contents")) {
-            JsonArray itemArray = itemSection.getAsJsonArray("contents");
-            for (JsonElement item : itemArray) {
-               JsonObject videoObject = item.getAsJsonObject().getAsJsonObject("videoRenderer");
-               if (videoObject != null) {
-                  results.add(createVideoDetails(videoObject));
-                  if (results.size() >= this.maxResults)
-                     return results;
-               }
-            }
-         }
-      }
-      return results;
-   }
-
-   private VideoDetails createVideoDetails(JsonObject obj) {
-      String title = Tools.getVideoTitle(obj);
-      String description = Tools.getVideoDescription(obj);
-      String channelName = Tools.getVideoChannelName(obj);
-      Thumbnail[] thumbnails = Tools.getVideoThumbnails(obj);
-      long duration = Tools.getVideoDuration(obj);
-      long views = Tools.getVideoViews(obj);
-      String videoID = Tools.getVideoID(obj);
-
-      return new VideoDetails(title, description, channelName, thumbnails, duration, views, videoID);
-   }
-
-   public VideoDetails searchByVideoID(String videoID) {
-      try {
-         Connection.Response response = session.newRequest("https://www.youtube.com/watch")
-               .timeout(10000) // 10 seconds
-               .maxBodySize(0) // No limit
-               .data("v", videoID)
-               .followRedirects(true)
-               .method(Method.GET).execute();
-
-         // Parse the response to extract video details
-         String resBody = response.body();
-         int startIndex = resBody.indexOf("var ytInitialPlayerResponse");
-         if (startIndex == -1) {
-            return null;
-         }
-
-         resBody = resBody.substring(resBody.indexOf('{', startIndex));
-         int endIndex = resBody.indexOf("};") + 1;
-         resBody = resBody.substring(0, endIndex);
-
-         JsonObject jsonObject = JsonParser.parseString(resBody).getAsJsonObject();
-
-         JsonObject streamingData = jsonObject.getAsJsonObject("streamingData");
-
-         String streamUrl = null;
-
-         if (streamingData != null) {
-            if (streamingData.has("formats")) {
-               JsonArray formats = streamingData.getAsJsonArray("formats");
-               // Let's try to find a format with a direct URL (without signatureCipher)
-               for (JsonElement formatElement : formats) {
-                  JsonObject format = formatElement.getAsJsonObject();
-                  System.out.println(format);
-                  if (format.has("url")) {
-                     streamUrl = format.get("url").getAsString();
-                     System.out.println("Found a direct stream URL: " + streamUrl);
-                     break; // Found one, let's use it
-                  }
-               }
-            }
-            // You might also want to check "adaptiveFormats" for audio-only streams
-            // if (streamUrl == null && streamingData.has("adaptiveFormats")) { ... }
-         }
-
-         JsonObject videoDetails = jsonObject.getAsJsonObject("videoDetails");
-
-         if (videoDetails == null) {
-            return null;
-         }
-
-         String title = videoDetails.get("title").getAsString();
-         String description = videoDetails.get("shortDescription").getAsString();
-         String channelName = videoDetails.get("author").getAsString();
-         String videoId = videoDetails.get("videoId").getAsString();
-
-         long views = 0;
-         try {
-            views = Long.parseLong(videoDetails.get("viewCount").getAsString());
-         } catch (NumberFormatException e) {
+        HttpResponse<String> response = null;
+        try {
+            response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (IOException | InterruptedException e) {
             e.printStackTrace();
-         }
+        }
 
-         // Duration is in seconds in this response
-         long duration = 0;
-         if (jsonObject.has("microformat")) {
-            JsonObject microformat = jsonObject.getAsJsonObject("microformat")
-                  .getAsJsonObject("playerMicroformatRenderer");
-            if (microformat.has("lengthSeconds")) {
-               duration = microformat.get("lengthSeconds").getAsLong();
+        if (response.statusCode() == 200) {
+            ArrayList<VideoDetails> results = new ArrayList<>();
+
+            try {
+                // 1. Parso la stringa JSON della risposta in un JsonObject
+                JsonObject root = JsonParser.parseString(response.body()).getAsJsonObject();
+
+                // 2. Navigo l'albero per arrivare all'array dei risultati
+                JsonArray contents = root.getAsJsonObject("contents")
+                        .getAsJsonObject("twoColumnSearchResultsRenderer")
+                        .getAsJsonObject("primaryContents")
+                        .getAsJsonObject("sectionListRenderer")
+                        .getAsJsonArray("contents");
+
+                outerLoop: for (JsonElement element : contents) {
+                    JsonObject itemSection = element.getAsJsonObject().getAsJsonObject("itemSectionRenderer");
+
+                    if (itemSection != null && itemSection.has("contents")) {
+                        JsonArray itemArray = itemSection.getAsJsonArray("contents");
+
+                        for (JsonElement item : itemArray) {
+                            if (item.getAsJsonObject().has("videoRenderer")) {
+                                JsonObject videoObj = item.getAsJsonObject().getAsJsonObject("videoRenderer");
+
+                                // --- ESTRAZIONE DATI ---
+
+                                // ID Video
+                                String videoID = videoObj.get("videoId").getAsString();
+
+                                // Titolo
+                                String title = videoObj.getAsJsonObject("title")
+                                        .getAsJsonArray("runs").get(0)
+                                        .getAsJsonObject().get("text").getAsString();
+
+                                // Nome Canale (usiamo ownerText)
+                                String channelName = videoObj.getAsJsonObject("ownerText")
+                                        .getAsJsonArray("runs").get(0)
+                                        .getAsJsonObject().get("text").getAsString();
+
+                                // Descrizione (Mettiamo insieme i vari pezzettini di testo)
+                                StringBuilder description = new StringBuilder();
+                                if (videoObj.has("detailedMetadataSnippets")) {
+                                    JsonArray snippets = videoObj.getAsJsonArray("detailedMetadataSnippets");
+                                    for (JsonElement snippet : snippets) {
+                                        JsonArray runs = snippet.getAsJsonObject().getAsJsonObject("snippetText")
+                                                .getAsJsonArray("runs");
+                                        for (JsonElement run : runs) {
+                                            description.append(run.getAsJsonObject().get("text").getAsString());
+                                        }
+                                    }
+                                }
+
+                                // Views (Estraiamo "180,392,568 views" pulendolo da virgole e testo usando una
+                                // Regex)
+                                long views = 0;
+                                if (videoObj.has("viewCountText")
+                                        && videoObj.getAsJsonObject("viewCountText").has("simpleText")) {
+                                    String viewsStr = videoObj.getAsJsonObject("viewCountText")
+                                            .get("simpleText").getAsString()
+                                            .replaceAll("[^0-9]", ""); // Rimuove tutto ciò che non è un numero
+                                    if (!viewsStr.isEmpty()) {
+                                        views = Long.parseLong(viewsStr);
+                                    }
+                                }
+
+                                long duration = 0;
+                                if (videoObj.has("lengthText")
+                                        && videoObj.getAsJsonObject("lengthText").has("simpleText")) {
+
+                                    String text = videoObj.getAsJsonObject("lengthText").get("simpleText")
+                                            .getAsString();
+                                    String[] parts = text.split(":");
+
+                                    if (parts.length == 2) { // Formato mm:ss (es. 4:27 -> 267s)
+                                        duration = Long.parseLong(parts[0]) * 60 + Long.parseLong(parts[1]);
+                                    } else if (parts.length == 3) { // Formato hh:mm:ss (es. 1:04:27 -> 3867s)
+                                        duration = Long.parseLong(parts[0]) * 3600 + Long.parseLong(parts[1]) * 60
+                                                + Long.parseLong(parts[2]);
+                                    }
+                                }
+
+                                // Thumbnails (Popoliamo l'array della tua classe)
+                                ArrayList<Thumbnail> thumbList = new ArrayList<>();
+                                if (videoObj.has("thumbnail")
+                                        && videoObj.getAsJsonObject("thumbnail").has("thumbnails")) {
+                                    JsonArray thumbsArray = videoObj.getAsJsonObject("thumbnail")
+                                            .getAsJsonArray("thumbnails");
+                                    for (JsonElement thumbElem : thumbsArray) {
+                                        JsonObject tObj = thumbElem.getAsJsonObject();
+                                        thumbList.add(new Thumbnail(
+                                                tObj.get("height").getAsInt(),
+                                                tObj.get("width").getAsInt(),
+                                                tObj.get("url").getAsString()));
+                                    }
+                                }
+
+                                // 3. Creazione del tuo oggetto
+                                VideoDetails vd = new VideoDetails(
+                                        title,
+                                        description.toString(),
+                                        channelName,
+                                        thumbList.toArray(new Thumbnail[0]),
+                                        duration,
+                                        views,
+                                        videoID);
+
+                                results.add(vd);
+
+                                if (results.size() >= maxResults) {
+                                    break outerLoop;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                return results;
+
+            } catch (Exception e) {
+                System.err.println("Errore di navigazione dell'albero JSON: " + e.getMessage());
+                return null;
             }
-         }
+        } else {
+            System.err.println("Richiesta fallita. Error Body: " + response.body());
+            return null;
+        }
+    }
 
-         // Get thumbnails
-         Thumbnail[] thumbnails = new Thumbnail[0];
-         if (videoDetails.has("thumbnail")) {
-            JsonObject thumbnailsObj = videoDetails.getAsJsonObject("thumbnail");
-            if (thumbnailsObj.has("thumbnails")) {
-               JsonArray thumbnailsArray = thumbnailsObj.getAsJsonArray("thumbnails");
-
-               thumbnails = new Thumbnail[thumbnailsArray.size()];
-
-               for (int i = 0; i < thumbnailsArray.size(); i++) {
-                  JsonObject thumbObj = thumbnailsArray.get(i).getAsJsonObject();
-                  String url = thumbObj.get("url").getAsString();
-                  int width = thumbObj.get("width").getAsInt();
-                  int height = thumbObj.get("height").getAsInt();
-                  thumbnails[i] = new Thumbnail(height, width, url);
-               }
-            }
-         }
-
-         return new VideoDetails(title, description, channelName, thumbnails, duration, views, videoId);
-      } catch (IOException e) {
-         return null;
-      }
-   }
-
-   public VideoDetails searchByVideoURL(String videoURL) {
-      String videoID = Tools.getVideoIdFromYouTubeUrl(videoURL);
-      return videoID != null ? searchByVideoID(videoID) : null;
-   }
 }
